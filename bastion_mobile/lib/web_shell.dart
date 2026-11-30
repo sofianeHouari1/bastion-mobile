@@ -231,7 +231,7 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
                 });
                 // Partage Android (« Partager » depuis une autre appli) : la page récupère les fichiers en attente.
                 // Fonctions natives présentes dans cette version de l'appli (la page s'adapte aux anciennes versions)
-                c.addJavaScriptHandler(handlerName: 'caps', callback: (args) async => ['installUpdate', 'share']);
+                c.addJavaScriptHandler(handlerName: 'caps', callback: (args) async => ['installUpdate', 'share', 'autoUpdate']);
                 // Mise à jour de l'appli : téléchargement par l'appli puis installateur Android (un seul geste)
                 c.addJavaScriptHandler(handlerName: 'installUpdate', callback: (args) async {
                   try {

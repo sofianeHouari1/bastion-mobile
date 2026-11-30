@@ -112,7 +112,12 @@ class MainActivity : FlutterActivity() {
 
     private fun installApk(f: java.io.File): Boolean = try {
         val pi = packageManager.packageInstaller
-        val id = pi.createSession(android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+        val sp = android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        // Android 12+ : une appli qui s'est installée elle-même peut se mettre à jour sans demander « Installer »
+        // (la toute première fois, Android demande encore une confirmation ; ensuite, plus rien).
+        if (Build.VERSION.SDK_INT >= 31) sp.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        if (Build.VERSION.SDK_INT >= 34) try { sp.javaClass.getMethod("setRequestUpdateOwnership", java.lang.Boolean.TYPE).invoke(sp, true) } catch (e: Exception) {}
+        val id = pi.createSession(sp)
         pi.openSession(id).use { s ->
             s.openWrite("app.apk", 0, f.length()).use { o -> f.inputStream().use { it.copyTo(o) }; s.fsync(o) }
             val i = Intent(this, MainActivity::class.java).setAction(INSTALL_STATUS)
