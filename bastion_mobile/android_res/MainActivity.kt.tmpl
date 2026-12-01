@@ -191,6 +191,36 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(m) }
                     }.start()
                 }
+                "shareFile" -> {
+                    // Fichier de Bastion vers une autre appli (WhatsApp, e-mail...) : téléchargé avec la session de l'appli,
+                    // puis menu « Partager » d'Android. Le fichier reste dans le cache de l'appli, effacé au partage suivant.
+                    val url = call.argument<String>("url") ?: ""
+                    val name = (call.argument<String>("name") ?: "fichier").replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1f]"), "_").take(120).ifBlank { "fichier" }
+                    val mime = (call.argument<String>("mime") ?: "").ifBlank { "application/octet-stream" }
+                    if (!url.startsWith("https://")) result.success(false)
+                    else Thread {
+                        val f = try {
+                            val dir = java.io.File(cacheDir, "partage"); dir.mkdirs(); dir.listFiles()?.forEach { it.delete() }
+                            val out = java.io.File(dir, name)
+                            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                            try { android.webkit.CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) } } catch (e: Exception) {}
+                            c.connectTimeout = 20000; c.readTimeout = 120000
+                            if (c.responseCode != 200) throw Exception("HTTP " + c.responseCode)
+                            c.inputStream.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                            out
+                        } catch (e: Exception) { null }
+                        runOnUiThread {
+                            if (f == null) { result.success(false); return@runOnUiThread }
+                            try {
+                                val u = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.partage", f)
+                                val i = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                i.clipData = android.content.ClipData.newRawUri(name, u)
+                                startActivity(Intent.createChooser(i, "Partager").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                result.success(true)
+                            } catch (e: Exception) { result.success(false) }
+                        }
+                    }.start()
+                }
                 "openExternal" -> {
                     // Mise a jour de l'appli : le telechargement de l'APK s'ouvre dans le navigateur du telephone
                     val u = call.argument<String>("url") ?: ""

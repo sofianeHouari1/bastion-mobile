@@ -48,10 +48,10 @@ for g in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
     t = open(g).read()
     if g.endswith('.kts'):
         t = re.sub(r'compileOptions\s*\{', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', t, 1)
-        t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+        t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n    implementation("androidx.core:core:1.13.1")\n}\n'
     else:
         t = re.sub(r'compileOptions\s*\{', 'compileOptions {\n        coreLibraryDesugaringEnabled true', t, 1)
-        t += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
+        t += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n    implementation "androidx.core:core:1.13.1"\n}\n'
     open(g, 'w').write(t)
 
 # --- Activite principale (haut-parleur, effacement de la notification d'appel)
@@ -62,6 +62,14 @@ open(kt, 'w').write(open('android_res/MainActivity.kt.tmpl').read().replace('__P
 m = open('android/app/src/main/AndroidManifest.xml').read()
 if 'CallService' not in m:
     m = m.replace('</application>', '        <service android:name="%s.CallService" android:exported="false" android:foregroundServiceType="microphone"/>\n    </application>' % pkg, 1)
+    open('android/app/src/main/AndroidManifest.xml', 'w').write(m)
+# Partage d'un fichier de Bastion vers une autre appli (WhatsApp...) : fournisseur de fichiers limité au dossier cache/partage
+os.makedirs('android/app/src/main/res/xml', exist_ok=True)
+open('android/app/src/main/res/xml/bastion_partage.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<paths><cache-path name="partage" path="partage/"/></paths>\n')
+m = open('android/app/src/main/AndroidManifest.xml').read()
+if 'bastion_partage' not in m:
+    m = m.replace('</application>', '        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.partage" android:exported="false" android:grantUriPermissions="true">\n'
+                  '            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/bastion_partage"/>\n        </provider>\n    </application>', 1)
     open('android/app/src/main/AndroidManifest.xml', 'w').write(m)
 print('patch Android applique, package', pkg)
 
