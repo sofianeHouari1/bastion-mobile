@@ -123,7 +123,8 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
   /// Fichier demande par la page : telecharge par Android (avec la session) dans le dossier Telechargements.
   Future<void> _download(DownloadStartRequest req) async {
     final server = Uri.tryParse(widget.config.serverUrl);
-    if (server == null || req.url.host != server.host || req.url.scheme != 'https') return;
+    // adresse de Bastion ou l'un de ses sous-domaines (studio.…) : rien d'autre n'est téléchargé
+    if (server == null || req.url.scheme != 'https' || (req.url.host != server.host && !req.url.host.endsWith('.${server.host}'))) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
       final cookies = await CookieManager.instance().getCookies(url: req.url);
