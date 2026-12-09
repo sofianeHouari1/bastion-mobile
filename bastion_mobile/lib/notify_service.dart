@@ -201,7 +201,7 @@ Future<void> _show(Map<String, dynamic> ev, SharedPreferences prefs) async {
   if (ev['type'] == 'call') {
     await showCallNotification(prefs, name: name, from: from, group: ev['group'] == true, salon: (ev['salon'] ?? '').toString(),
         meeting: ev['meeting'] == true, title: (ev['title'] ?? '').toString());
-  } else {
+  } else if (ev['type'] == 'message') {
     final silent = prefs.getString(kPrefTone) == 'aucun';
     await notifications.show(
       _idFor('m$from'),
