@@ -26,6 +26,71 @@ class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
     private var channel: MethodChannel? = null
 
+    // Photo prise par l'appareil photo pour la page (fiche remplie d'un parcours…) : rendue en JPEG réduit (base64)
+    private var photoResult: MethodChannel.Result? = null
+    private var photoFile: java.io.File? = null
+    private val PHOTO_REQ = 7311
+
+    private fun takePhoto(result: MethodChannel.Result) {
+        if (photoResult != null) { result.success(null); return }
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.CAMERA), PHOTO_REQ)
+                result.success(mapOf("error" to "permission")); return
+            }
+            val dir = java.io.File(cacheDir, "partage"); dir.mkdirs()
+            val f = java.io.File(dir, "photo-" + System.currentTimeMillis() + ".jpg")
+            val u = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.partage", f)
+            val i = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, u)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            i.clipData = android.content.ClipData.newRawUri("photo", u)
+            photoFile = f; photoResult = result
+            startActivityForResult(i, PHOTO_REQ)
+        } catch (e: Exception) { photoFile = null; photoResult = null; result.success(mapOf("error" to "camera")) }
+    }
+
+    /** Lit la photo, la remet à l'endroit (EXIF) et la réduit à 2400 px de côté au plus : JPEG en base64. */
+    private fun readPhoto(f: java.io.File): Map<String, Any?>? {
+        if (!f.exists() || f.length() == 0L) return null
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(f.path, o)
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 2400) sample *= 2
+        var bm = android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val rot = try {
+            when (android.media.ExifInterface(f.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
+            }
+        } catch (e: Exception) { 0f }
+        val k = minOf(1f, 2400f / maxOf(bm.width, bm.height))
+        if (rot != 0f || k < 1f) {
+            val m = android.graphics.Matrix(); m.postScale(k, k); m.postRotate(rot)
+            val nb = android.graphics.Bitmap.createBitmap(bm, 0, 0, bm.width, bm.height, m, true)
+            if (nb !== bm) bm.recycle(); bm = nb
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bm.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+        bm.recycle()
+        return mapOf("b64" to android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP), "mime" to "image/jpeg", "name" to f.name)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PHOTO_REQ) {
+            val r = photoResult; val f = photoFile
+            photoResult = null; photoFile = null
+            if (r == null) return
+            if (resultCode != RESULT_OK || f == null) { r.success(null); try { f?.delete() } catch (e: Exception) {}; return }
+            Thread {
+                val m = try { readPhoto(f) } catch (e: Throwable) { null }
+                try { f.delete() } catch (e: Exception) {}
+                runOnUiThread { r.success(m ?: mapOf("error" to "lecture")) }
+            }.start()
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     // Fichiers / texte partagés depuis une autre appli (menu « Partager » d'Android)
     private var pendingShare: Intent? = null
     private fun isShare(i: Intent?) = i?.action == Intent.ACTION_SEND || i?.action == Intent.ACTION_SEND_MULTIPLE
@@ -182,6 +247,7 @@ class MainActivity : FlutterActivity() {
                     val url = call.argument<String>("url") ?: ""
                     if (!url.startsWith("https://")) result.success("erreur") else downloadUpdate(url, call.argument<String>("sha") ?: "", result)
                 }
+                "takePhoto" -> takePhoto(result)
                 "takeShare" -> {
                     val i = pendingShare
                     pendingShare = null

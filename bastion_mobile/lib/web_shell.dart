@@ -232,7 +232,11 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
                 });
                 // Partage Android (« Partager » depuis une autre appli) : la page récupère les fichiers en attente.
                 // Fonctions natives présentes dans cette version de l'appli (la page s'adapte aux anciennes versions)
-                c.addJavaScriptHandler(handlerName: 'caps', callback: (args) async => ['installUpdate', 'share', 'autoUpdate', 'shareFile']);
+                c.addJavaScriptHandler(handlerName: 'caps', callback: (args) async => ['installUpdate', 'share', 'autoUpdate', 'shareFile', 'takePhoto']);
+                // Appareil photo natif (fiche remplie d'un parcours…) : JPEG réduit, remis à l'endroit, en base64
+                c.addJavaScriptHandler(handlerName: 'takePhoto', callback: (args) async {
+                  try { return await _native.invokeMethod('takePhoto'); } catch (_) { return {'error': 'camera'}; }
+                });
                 // Partager un fichier de Bastion vers une autre appli (WhatsApp, e-mail...) : menu « Partager » d'Android
                 c.addJavaScriptHandler(handlerName: 'shareFile', callback: (args) async {
                   try {
