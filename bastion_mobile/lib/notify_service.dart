@@ -145,7 +145,11 @@ Future<void> onServiceStart(ServiceInstance service) async {
         if (!line.startsWith('data: ')) continue;
         try {
           final ev = jsonDecode(line.substring(6)) as Map<String, dynamic>;
-          if (!foreground) await _show(ev, prefs);
+          if (ev['type'] == 'seen') {                 // discussion lue sur un autre appareil : sa notification disparaît
+            await notifications.cancel(_idFor('m${ev['peer'] ?? ''}'));
+          } else if (!foreground) {
+            await _show(ev, prefs);
+          }
         } catch (_) {}
       }
     } catch (_) {
@@ -204,7 +208,7 @@ Future<void> _show(Map<String, dynamic> ev, SharedPreferences prefs) async {
   } else if (ev['type'] == 'message') {
     final silent = prefs.getString(kPrefTone) == 'aucun';
     await notifications.show(
-      _idFor('m$from'),
+      _idFor('m${(ev['peer'] ?? from).toString()}'),   // une notification par discussion (salon ou contact)
       name,
       (ev['preview'] ?? '').toString(),
       NotificationDetails(
