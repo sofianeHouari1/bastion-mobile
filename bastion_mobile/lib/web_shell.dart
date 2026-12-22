@@ -207,7 +207,15 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
                 supportZoom: false,
                 thirdPartyCookiesEnabled: true,
                 useOnDownloadStart: true,
+                supportMultipleWindows: true,   // liens « nouvel onglet » (e-mails) : ouverts dans le navigateur
               ),
+              onCreateWindow: (c, req) async {
+                final u = req.request.url;
+                if (u != null && _external(u, host)) {
+                  await InAppBrowser.openWithSystemBrowser(url: u);
+                }
+                return false;   // aucune deuxieme fenetre dans l'appli
+              },
               onDownloadStartRequest: (c, req) => _download(req),
               onWebViewCreated: (c) {
                 _web = c;
@@ -307,6 +315,12 @@ class _WebShellState extends State<WebShell> with WidgetsBindingObserver {
               },
               shouldOverrideUrlLoading: (c, action) async {
                 final scheme = action.request.url?.scheme ?? '';
+                final u = action.request.url;
+                // Lien vers un autre site touche par l'utilisateur : on l'ouvre dans le navigateur, l'appli reste sur Bastion.
+                if (u != null && (action.isForMainFrame) && (action.hasGesture ?? false) && _external(u, host)) {
+                  await InAppBrowser.openWithSystemBrowser(url: u);
+                  return NavigationActionPolicy.CANCEL;
+                }
                 // Seuls http(s) restent dans l'appli ; tel:, intent:, etc. sont ignores.
                 return (scheme == 'https' || scheme == 'http') ? NavigationActionPolicy.ALLOW : NavigationActionPolicy.CANCEL;
               },
@@ -349,3 +363,13 @@ class _ErrorView extends StatelessWidget {
     );
   }
 }
+
+/// Vrai pour un lien http(s) hors de l'instance Bastion (ni son domaine, ni un de ses sous-domaines).
+bool _external(WebUri u, String host) {
+  if (u.scheme != 'https' && u.scheme != 'http') return false;
+  final h = u.host;
+  if (h.isEmpty || host.isEmpty) return false;
+  final base = host.split('.').length > 2 ? host.substring(host.indexOf('.') + 1) : host;
+  return !(h == host || h.endsWith('.$host') || h == base || h.endsWith('.$base'));
+}
+
