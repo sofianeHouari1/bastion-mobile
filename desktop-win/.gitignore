@@ -1,0 +1,9 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/
+src-tauri/tauri.conf.json
+src-tauri/capabilities/principal.json
+src-tauri/src/brand.rs
+src-tauri/installer-hooks.nsh
+icon.png

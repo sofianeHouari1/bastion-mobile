@@ -1,0 +1,402 @@
+// Appli de bureau Windows : une fenêtre sur l'espace de la structure, affichée par le moteur Edge déjà présent dans
+// Windows (WebView2). Elle reste active dans la zone de notification (à côté de l'horloge) quand on la ferme, pour
+// recevoir les appels et les messages. Aucun pistage, aucun service tiers.
+//
+// Pourquoi ce moteur : l'ancienne appli embarquait le moteur Chrome, à qui Windows refusait la caméra sur certains PC
+// (mesuré sur un Samsung Galaxy Book : Chrome et l'ancienne appli refusés, Edge accepté).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod brand;
+
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_notification::NotificationExt as _;
+use tauri_plugin_opener::OpenerExt as _;
+
+/// État de l'appli : fermeture demandée, appel en cours, mise à jour téléchargée (numéro, fichier).
+struct St {
+    quitting: AtomicBool,
+    call_on: AtomicBool,
+    busy: AtomicBool,
+    ready: Mutex<Option<(u64, PathBuf)>>,
+}
+
+/// Adresse de la structure : son espace, sa connexion (auth.) et sa visio (meet.).
+fn ours(u: &str) -> bool {
+    match Url::parse(u) {
+        Ok(x) => {
+            let h = x.host_str().unwrap_or("");
+            x.scheme() == "https" && (h == brand::BASE || h.ends_with(&format!(".{}", brand::BASE)))
+        }
+        Err(_) => false,
+    }
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    let d = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("bastion-bureau"));
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn hidden_now(app: &AppHandle) -> bool {
+    app.get_webview_window("main").map(|w| !w.is_visible().unwrap_or(true)).unwrap_or(true)
+}
+
+// ---------- Pont appelé par la page (window.bastionDesktop) ----------
+
+#[tauri::command]
+fn bd_notify(app: AppHandle, title: String, body: String) {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+            return;
+        }
+    }
+    let t = if title.trim().is_empty() { brand::NAME.to_string() } else { title };
+    let _ = app.notification().builder().title(t).body(body).show();
+}
+
+#[tauri::command]
+fn bd_incoming_call(app: AppHandle, st: State<'_, St>, name: String) {
+    st.call_on.store(true, Ordering::SeqCst);
+    show(&app);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_always_on_top(true);
+        let _ = w.request_user_attention(Some(UserAttentionType::Critical));
+        let w2 = w.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = w2.set_always_on_top(false);
+        });
+    }
+    let _ = app.notification().builder().title("Appel entrant").body(name).show();
+}
+
+#[tauri::command]
+fn bd_call_ended(app: AppHandle, st: State<'_, St>) {
+    st.call_on.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.request_user_attention(None);
+    }
+}
+
+#[tauri::command]
+fn bd_call_state(st: State<'_, St>, on: bool) {
+    st.call_on.store(on, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn bd_badge(app: AppHandle, n: i64) {
+    if let Some(w) = app.get_webview_window("main") {
+        let t = if n > 0 { format!("({}) {}", n, brand::NAME) } else { brand::NAME.to_string() };
+        let _ = w.set_title(&t);
+    }
+}
+
+#[tauri::command]
+fn bd_open_external(app: AppHandle, url: String) {
+    if url.starts_with("https://") {
+        let _ = app.opener().open_url(url, None::<&str>);
+    }
+}
+
+#[tauri::command]
+fn bd_auto_update(app: AppHandle, n: u64, url: String, sha: String) {
+    std::thread::spawn(move || fetch_update(&app, n, &url, &sha));
+}
+
+// ---------- Mise à jour automatique ----------
+// La page signale une nouvelle version (même serveur) : l'appli la télécharge en arrière-plan, vérifie son empreinte,
+// puis l'installe sans fenêtre quand elle est en veille dans la zone de notification (jamais pendant un appel), ou au
+// prochain démarrage.
+
+fn pending_file(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("maj").join("pending.json")
+}
+
+fn fetch_update(app: &AppHandle, n: u64, url: &str, sha: &str) {
+    let st = app.state::<St>();
+    if n <= brand::BUILD || !ours(url) {
+        return;
+    }
+    if let Ok(g) = st.ready.lock() {
+        if let Some((have, _)) = g.as_ref() {
+            if *have >= n {
+                return;
+            }
+        }
+    }
+    if st.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let done = (|| -> Option<PathBuf> {
+        let resp = ureq::get(url).timeout(Duration::from_secs(600)).call().ok()?;
+        let mut buf = Vec::new();
+        resp.into_reader().take(600 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+        if buf.len() < 1_000_000 {
+            return None;
+        }
+        if !sha.trim().is_empty() {
+            let got = format!("{:x}", Sha256::digest(&buf));
+            if got != sha.trim().to_lowercase() {
+                return None;
+            }
+        }
+        let dir = data_dir(app).join("maj");
+        fs::create_dir_all(&dir).ok()?;
+        let f = dir.join(format!("installation-{}.exe", n));
+        fs::write(&f, &buf).ok()?;
+        fs::write(pending_file(app), serde_json::json!({ "n": n, "f": f.to_string_lossy() }).to_string()).ok()?;
+        Some(f)
+    })();
+    if let Some(f) = done {
+        if let Ok(mut g) = st.ready.lock() {
+            *g = Some((n, f));
+        }
+    }
+    st.busy.store(false, Ordering::SeqCst);
+}
+
+/// Lance l'installateur téléchargé, sans fenêtre, après une courte attente (le temps que l'appli se ferme).
+/// `relaunch` : l'appli repart après l'installation ; `hidden_after` : elle repart discrètement dans la zone de notification.
+fn run_installer(app: &AppHandle, relaunch: bool, hidden_after: bool) -> bool {
+    let st = app.state::<St>();
+    let item = match st.ready.lock() {
+        Ok(mut g) => g.take(),
+        Err(_) => None,
+    };
+    let (_, f) = match item {
+        Some(x) => x,
+        None => return false,
+    };
+    let _ = fs::remove_file(pending_file(app));
+    if hidden_after && relaunch {
+        let _ = fs::write(data_dir(app).join(".start-hidden"), "1");
+    }
+    let flags = if relaunch { "/S /R" } else { "/S" };
+    let line = format!("/d /c \"ping -n 4 127.0.0.1 >nul & \"{}\" {}\"", f.to_string_lossy(), flags);
+    let mut cmd = std::process::Command::new("cmd.exe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(&line);
+        cmd.creation_flags(0x0800_0000); // sans fenêtre de commande
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.arg(&line);
+    }
+    if cmd.spawn().is_err() {
+        return false;
+    }
+    if relaunch {
+        st.quitting.store(true, Ordering::SeqCst);
+        app.exit(0);
+    }
+    true
+}
+
+/// Au démarrage : une mise à jour téléchargée la dernière fois est installée avant d'ouvrir la fenêtre.
+fn install_pending(app: &AppHandle, hidden: bool) -> bool {
+    let p = pending_file(app);
+    let ok = (|| -> Option<(u64, PathBuf)> {
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).ok()?).ok()?;
+        let n = v.get("n")?.as_u64()?;
+        let f = PathBuf::from(v.get("f")?.as_str()?);
+        if n > brand::BUILD && f.exists() {
+            Some((n, f))
+        } else {
+            None
+        }
+    })();
+    match ok {
+        Some(x) => {
+            if let Ok(mut g) = app.state::<St>().ready.lock() {
+                *g = Some(x);
+            }
+            run_installer(app, true, hidden)
+        }
+        None => {
+            let _ = fs::remove_dir_all(data_dir(app).join("maj")); // déjà installée : ménage
+            false
+        }
+    }
+}
+
+// ---------- Script ajouté à la page : le pont window.bastionDesktop et les liens externes ----------
+
+fn init_script() -> String {
+    format!(
+        r#"(function () {{
+  try {{
+    if (window.top !== window) return;                      /* jamais dans un cadre (visio, pièces jointes) */
+    if (location.hostname !== {host}) return;               /* uniquement l'espace de la structure */
+    var BASE = {base}, BUILD = {build};
+    var inv = function (c, a) {{ try {{ return window.__TAURI_INTERNALS__.invoke(c, a || {{}}).catch(function () {{}}); }} catch (e) {{ return Promise.resolve(); }} }};
+    var s = function (v, n) {{ return String(v == null ? "" : v).slice(0, n); }};
+    try {{
+      var ua = navigator.userAgent;
+      if (!/BastionDesktop/.test(ua)) Object.defineProperty(Navigator.prototype, "userAgent", {{ get: function () {{ return ua + " BastionDesktop/" + BUILD; }}, configurable: true }});
+    }} catch (e) {{}}
+    window.bastionDesktop = {{
+      notify: function (o) {{ inv("bd_notify", {{ title: s(o && o.title, 120), body: s(o && o.body, 300) }}); }},
+      incomingCall: function (o) {{ inv("bd_incoming_call", {{ name: s(o && o.name, 120) }}); }},
+      callEnded: function () {{ inv("bd_call_ended"); }},
+      badge: function (n) {{ inv("bd_badge", {{ n: Math.round(Number(n) || 0) }}); }},
+      openExternal: function (u) {{ inv("bd_open_external", {{ url: s(u, 2000) }}); }},
+      autoUpdate: function (o) {{ inv("bd_auto_update", {{ n: Math.round(Number(o && o.n) || 0), url: s(o && o.url, 2000), sha: s(o && o.sha, 64) }}); }},
+      callState: function (on) {{ inv("bd_call_state", {{ on: !!on }}); }}
+    }};
+    /* liens vers d'autres sites : dans le navigateur de l'ordinateur, pas dans l'appli */
+    document.addEventListener("click", function (e) {{
+      var a = e.target && e.target.closest && e.target.closest("a[href]"); if (!a) return;
+      var u; try {{ u = new URL(a.href, location.href); }} catch (x) {{ return; }}
+      if (u.protocol === "mailto:" || u.protocol === "tel:") return;
+      if (!/^https?:$/.test(u.protocol)) return;
+      if (u.protocol === "https:" && (u.hostname === BASE || u.hostname.slice(-(BASE.length + 1)) === "." + BASE)) return;
+      e.preventDefault(); e.stopPropagation(); inv("bd_open_external", {{ url: u.href }});
+    }}, true);
+  }} catch (e) {{}}
+}})();"#,
+        host = serde_json::to_string(brand::HOST).unwrap_or_default(),
+        base = serde_json::to_string(brand::BASE).unwrap_or_default(),
+        build = brand::BUILD
+    )
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(St { quitting: AtomicBool::new(false), call_on: AtomicBool::new(false), busy: AtomicBool::new(false), ready: Mutex::new(None) })
+        .invoke_handler(tauri::generate_handler![
+            bd_notify,
+            bd_incoming_call,
+            bd_call_ended,
+            bd_call_state,
+            bd_badge,
+            bd_open_external,
+            bd_auto_update
+        ])
+        .setup(|app| {
+            let h = app.handle().clone();
+            let dir = data_dir(&h);
+            // après une mise à jour faite en arrière-plan, l'appli repart discrètement dans la zone de notification
+            let flag = dir.join(".start-hidden");
+            let hidden = std::env::args().any(|a| a == "--hidden") || fs::remove_file(&flag).is_ok();
+
+            // 1re ouverture : joignable dès l'allumage du PC (décochable dans le menu)
+            let mark = dir.join(".installed");
+            if !mark.exists() {
+                let _ = h.autolaunch().enable();
+                let _ = fs::write(&mark, "1");
+            }
+
+            if install_pending(&h, hidden) {
+                return Ok(());
+            }
+
+            // fenêtre principale
+            let nav = h.clone();
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(brand::URL.parse().expect("adresse")))
+                .title(brand::NAME)
+                .inner_size(1200.0, 820.0)
+                .min_inner_size(380.0, 520.0)
+                .visible(!hidden)
+                .initialization_script(&init_script())
+                .on_navigation(move |url| {
+                    let u = url.as_str();
+                    if !(u.starts_with("http://") || u.starts_with("https://")) || ours(u) {
+                        return true;
+                    }
+                    let _ = nav.opener().open_url(u.to_string(), None::<&str>); // autre site : navigateur de l'ordinateur
+                    false
+                })
+                .build()?;
+            let wh = h.clone();
+            let w2 = win.clone();
+            win.on_window_event(move |e| match e {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !wh.state::<St>().quitting.load(Ordering::SeqCst) {
+                        api.prevent_close(); // fermer = rester joignable
+                        let _ = w2.hide();
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    let _ = w2.request_user_attention(None);
+                }
+                _ => {}
+            });
+
+            // zone de notification
+            let open = MenuItemBuilder::with_id("open", format!("Ouvrir {}", brand::NAME)).build(app)?;
+            let auto = CheckMenuItemBuilder::with_id("auto", "Lancer au démarrage de Windows")
+                .checked(h.autolaunch().is_enabled().unwrap_or(false))
+                .build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "Quitter (plus d'appels ni de notifications)").build(app)?;
+            let menu = MenuBuilder::new(app).item(&open).item(&auto).separator().item(&quit).build()?;
+            let mut tray = TrayIconBuilder::with_id("tray").tooltip(brand::NAME).menu(&menu).show_menu_on_left_click(false);
+            if let Some(ic) = app.default_window_icon() {
+                tray = tray.icon(ic.clone());
+            }
+            tray.on_menu_event(|app, ev| match ev.id().as_ref() {
+                "open" => show(app),
+                "auto" => {
+                    let m = app.autolaunch();
+                    if m.is_enabled().unwrap_or(false) {
+                        let _ = m.disable();
+                    } else {
+                        let _ = m.enable();
+                    }
+                }
+                "quit" => {
+                    let st = app.state::<St>();
+                    st.quitting.store(true, Ordering::SeqCst);
+                    if !st.call_on.load(Ordering::SeqCst) {
+                        run_installer(app, false, false); // mise à jour prête : installée à la fermeture
+                    }
+                    app.exit(0);
+                }
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, ev| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                    show(tray.app_handle());
+                }
+            })
+            .build(app)?;
+
+            // mise à jour prête : installée quand l'appli est en veille dans la zone de notification, hors appel
+            let th = h.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(600));
+                let st = th.state::<St>();
+                let ready = st.ready.lock().map(|g| g.is_some()).unwrap_or(false);
+                if ready && !st.call_on.load(Ordering::SeqCst) && hidden_now(&th) {
+                    run_installer(&th, true, true);
+                }
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("demarrage impossible");
+}

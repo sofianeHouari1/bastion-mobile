@@ -1,29 +1,44 @@
-name: Essai Windows (moteur Edge)
+name: Appli Windows (moteur Edge)
+# Construit l'installateur de la nouvelle appli de bureau (dossier desktop-win), sans la publier :
+# le fichier est à récupérer dans les « Artifacts » de l'exécution, pour l'essayer avant toute diffusion.
 on:
   push:
-    branches: [essai-edge]
+    branches: [appli-edge]
+    paths: ["desktop-win/**", ".github/workflows/exe-edge.yml"]
 permissions:
   contents: read
 jobs:
   exe:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        marque: [bastion, myselftherapy]
     defaults:
       run:
         shell: bash
-        working-directory: desktop-edge
+        working-directory: desktop-win
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
+      - name: Preparer la marque
+        run: node prepare.js "${{ matrix.marque }}" "$((100 + ${{ github.run_number }}))"
       - name: Outils
         run: npm install --no-audit --no-fund
       - name: Icones
-        run: npx tauri icon ../desktop/brands/bastion.png
-      - name: Construire (sans installateur)
-        run: npx tauri build --no-bundle
+        run: npx tauri icon icon.png
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-win/src-tauri
+          shared-key: bureau
+      - name: Construire l'installateur
+        run: npx tauri build
       - name: Renommer
-        run: cp src-tauri/target/release/bastion-essai-edge.exe "Bastion-essai-Edge.exe" && ls -la "Bastion-essai-Edge.exe"
+        run: |
+          ls -la src-tauri/target/release/bundle/nsis/
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe "${{ matrix.marque }}-setup.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: bastion-essai-edge
-          path: desktop-edge/Bastion-essai-Edge.exe
+          name: ${{ matrix.marque }}-windows-edge
+          path: desktop-win/${{ matrix.marque }}-setup.exe

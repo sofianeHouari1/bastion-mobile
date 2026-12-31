@@ -1,0 +1,7 @@
+{
+  "name": "bastion-bureau",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Appli de bureau Windows sur le moteur Edge de Windows (WebView2), sans moteur Chrome embarqué",
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}
