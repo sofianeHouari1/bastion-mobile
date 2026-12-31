@@ -1,0 +1,7 @@
+{
+  "name": "bastion-essai-edge",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Essai : fenêtre Bastion sur le moteur Edge de Windows (WebView2), sans moteur Chrome embarqué",
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}

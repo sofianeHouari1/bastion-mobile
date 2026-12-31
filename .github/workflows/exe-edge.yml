@@ -1,0 +1,29 @@
+name: Essai Windows (moteur Edge)
+on:
+  push:
+    branches: [essai-edge]
+permissions:
+  contents: read
+jobs:
+  exe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop-edge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Outils
+        run: npm install --no-audit --no-fund
+      - name: Icones
+        run: npx tauri icon ../desktop/brands/bastion.png
+      - name: Construire (sans installateur)
+        run: npx tauri build --no-bundle
+      - name: Renommer
+        run: cp src-tauri/target/release/bastion-essai-edge.exe "Bastion-essai-Edge.exe" && ls -la "Bastion-essai-Edge.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bastion-essai-edge
+          path: desktop-edge/Bastion-essai-Edge.exe
