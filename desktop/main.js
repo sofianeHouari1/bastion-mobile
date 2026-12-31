@@ -11,9 +11,12 @@ const BASE = HOST.split(".").slice(-2).join(".");          // myselftherapy.eu :
 const ours = (u) => { try { const x = new URL(u); return x.protocol === "https:" && (x.hostname === BASE || x.hostname.endsWith("." + BASE)); } catch (e) { return false; } };
 const ICON = path.join(__dirname, "icon.png");
 
-// Caméra : sur certains PC (pilotes Samsung notamment), la capture vidéo « Media Foundation » de Chromium échoue
-// alors que Firefox voit la caméra. On force l'ancienne méthode (DirectShow), qui marche partout.
-app.commandLine.appendSwitch("disable-features", "MediaFoundationVideoCapture");
+// Caméra : capture standard de Windows (Media Foundation), comme Chrome et Edge. L'ancienne méthode (DirectShow) était
+// forcée ici ; mesuré sur un Samsung Galaxy Book : elle y échoue (« caméra utilisée ou bloquée ») alors que la méthode
+// standard fonctionne. Elle reste disponible en secours, à cocher dans le menu de la zone de notification.
+const CAM_COMPAT = path.join(app.getPath("userData"), ".camera-compat");
+const camCompat = (() => { try { return fs.existsSync(CAM_COMPAT); } catch (e) { return false; } })();
+if (camCompat) app.commandLine.appendSwitch("disable-features", "MediaFoundationVideoCapture");
 app.setAppUserModelId(cfg.appId);                            // notifications Windows au nom de l'appli
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
@@ -56,6 +59,10 @@ function buildTray() {
     { label: "Ouvrir " + cfg.name, click: show },
     { label: "Lancer au démarrage de Windows", type: "checkbox", checked: app.getLoginItemSettings().openAtLogin,
       click: (it) => app.setLoginItemSettings({ openAtLogin: it.checked, args: ["--hidden"] }) },
+    { label: "Caméra : mode de compatibilité (redémarre l'appli)", type: "checkbox", checked: camCompat,
+      click: (it) => { if (callOn) return;
+        try { if (it.checked) fs.writeFileSync(CAM_COMPAT, "1"); else fs.unlinkSync(CAM_COMPAT); } catch (e) {}
+        quitting = true; app.relaunch(); app.quit(); } },
     { type: "separator" },
     { label: "Quitter (plus d'appels ni de notifications)", click: () => { quitting = true; if (upd.ready && !callOn) runInstaller(false, false); app.quit(); } }
   ]);
