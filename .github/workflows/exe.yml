@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: "20" }
+        with: { node-version: "22" }
       - name: Preparer la marque
         run: node prepare.js "${{ inputs.marque }}" "${{ github.run_number }}"
       - name: Installer les outils

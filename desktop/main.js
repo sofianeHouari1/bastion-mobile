@@ -1,6 +1,6 @@
 // Appli de bureau Windows : une fenêtre sur l'espace du cabinet, qui reste active dans la zone de notification
 // (à côté de l'horloge) quand on la ferme, pour recevoir les appels et les messages. Aucun pistage, aucun service tiers.
-const { app, BrowserWindow, Tray, Menu, shell, session, Notification, desktopCapturer, ipcMain, nativeImage } = require("electron");
+const { app, BrowserWindow, Tray, Menu, shell, session, Notification, desktopCapturer, ipcMain, nativeImage, systemPreferences } = require("electron");
 const path = require("path");
 const fs = require("fs"), crypto = require("crypto"), { spawn } = require("child_process");
 const cfg = require("./config.json");
@@ -52,6 +52,11 @@ function create(hidden) {
   win.webContents.on("render-process-gone", () => { if (!quitting) setTimeout(() => win && win.reload(), 1500); });
 }
 
+// ce que Windows répond pour cette appli (diagnostic affiché dans le menu) : autorisé, refusé, restreint…
+function mediaStatus(kind) {
+  try { return ({ granted: "autorisé", denied: "refusé", restricted: "restreint", "not-determined": "non décidé" })[systemPreferences.getMediaAccessStatus(kind)] || "inconnu"; } catch (e) { return "inconnu"; }
+}
+
 function buildTray() {
   tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
   tray.setToolTip(cfg.name);
@@ -59,6 +64,7 @@ function buildTray() {
     { label: "Ouvrir " + cfg.name, click: show },
     { label: "Lancer au démarrage de Windows", type: "checkbox", checked: app.getLoginItemSettings().openAtLogin,
       click: (it) => app.setLoginItemSettings({ openAtLogin: it.checked, args: ["--hidden"] }) },
+    { label: "Accès Windows : caméra " + mediaStatus("camera") + " · micro " + mediaStatus("microphone"), enabled: false },
     { label: "Caméra : mode de compatibilité (redémarre l'appli)", type: "checkbox", checked: camCompat,
       click: (it) => { if (callOn) return;
         try { if (it.checked) fs.writeFileSync(CAM_COMPAT, "1"); else fs.unlinkSync(CAM_COMPAT); } catch (e) {}
