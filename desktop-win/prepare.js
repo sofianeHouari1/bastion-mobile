@@ -51,7 +51,17 @@ w("installer-hooks.nsh", [
   "    ExecWait '\"" + unin + "\" /S _?=" + old + "'",
   '    RMDir /r "' + old + '"',
   '    DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "electron.app.' + b.oldName + '"',
+  '    FileOpen $0 "$TEMP\\' + m + '-migre.flag" w',
+  "    FileClose $0",
   "  ancienne_fin:",
+  "!macroend",
+  "; Après une migration depuis l'ancienne appli (mise à jour automatique, sans fenêtre) : la nouvelle est lancée, sinon plus rien ne tournerait.",
+  "!macro NSIS_HOOK_POSTINSTALL",
+  '  IfFileExists "$TEMP\\' + m + '-migre.flag" migre_oui migre_fin',
+  "  migre_oui:",
+  '    Delete "$TEMP\\' + m + '-migre.flag"',
+  "    Exec '\"$INSTDIR\\${MAINBINARYNAME}.exe\"'",
+  "  migre_fin:",
   "!macroend",
   ""
 ].join("\r\n"));

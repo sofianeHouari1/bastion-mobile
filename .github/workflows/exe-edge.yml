@@ -1,12 +1,14 @@
 name: Appli Windows (moteur Edge)
-# Construit l'installateur de la nouvelle appli de bureau (dossier desktop-win), sans la publier :
-# le fichier est à récupérer dans les « Artifacts » de l'exécution, pour l'essayer avant toute diffusion.
+# Construit l'installateur de la nouvelle appli de bureau (dossier desktop-win).
+# Une marque listée dans desktop-win/publier.txt est aussi publiée (étiquette <marque>-win-<n>) : le serveur de cette
+# marque la propose alors au téléchargement et les applis déjà installées se mettent à jour. Les autres restent en
+# simple fichier d'essai dans les « Artifacts » de l'exécution.
 on:
   push:
     branches: [appli-edge]
     paths: ["desktop-win/**", ".github/workflows/exe-edge.yml"]
 permissions:
-  contents: read
+  contents: write
 jobs:
   exe:
     runs-on: windows-latest
@@ -38,6 +40,17 @@ jobs:
         run: |
           ls -la src-tauri/target/release/bundle/nsis/
           cp src-tauri/target/release/bundle/nsis/*-setup.exe "${{ matrix.marque }}-setup.exe"
+      - name: Publier (marques listees dans publier.txt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          M="${{ matrix.marque }}"; N="$((100 + ${{ github.run_number }}))"
+          if grep -qx "$M" publier.txt; then
+            gh release create "$M-win-$N" "$M-setup.exe" --target "${{ github.sha }}" \
+              --title "$M Windows $N" --notes "Appli Windows $M (moteur Edge de Windows), compilation $N" --latest=false
+          else
+            echo "$M : non publiee (absente de publier.txt)"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.marque }}-windows-edge
