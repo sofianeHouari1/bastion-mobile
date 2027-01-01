@@ -378,10 +378,11 @@ fn main() {
             let auto = CheckMenuItemBuilder::with_id("auto", "Lancer au démarrage de Windows")
                 .checked(h.autolaunch().is_enabled().unwrap_or(false))
                 .build(app)?;
+            let home = MenuItemBuilder::with_id("home", "Revenir à l'accueil").build(app)?;
             let test = MenuItemBuilder::with_id("test", "Tester une notification").build(app)?;
             let jour = MenuItemBuilder::with_id("journal", "Ouvrir le journal de l'appli").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quitter (plus d'appels ni de notifications)").build(app)?;
-            let menu = MenuBuilder::new(app).item(&open).item(&auto).separator().item(&test).item(&jour).separator().item(&quit).build()?;
+            let menu = MenuBuilder::new(app).item(&open).item(&home).item(&auto).separator().item(&test).item(&jour).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::with_id("tray").tooltip(brand::NAME).menu(&menu).show_menu_on_left_click(false);
             if let Some(ic) = app.default_window_icon() {
                 tray = tray.icon(ic.clone());
@@ -395,6 +396,14 @@ fn main() {
                     } else {
                         let _ = m.enable();
                     }
+                }
+                "home" => {
+                    // page bloquée (erreur de connexion ou de déconnexion, page sans retour) : on recharge l'espace de la structure
+                    log(app, "retour a l'accueil");
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.eval(&format!("window.location.replace({})", serde_json::to_string(brand::URL).unwrap_or_default()));
+                    }
+                    show(app);
                 }
                 "test" => toast(app, "de test", brand::NAME, "Notification de test : si vous la voyez, les notifications de l'appli fonctionnent."),
                 "journal" => {
