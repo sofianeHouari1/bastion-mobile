@@ -69,6 +69,12 @@ fn toast(app: &AppHandle, what: &str, title: &str, body: &str) {
     log(app, &format!("notification {} : {}", what, match &r { Ok(_) => "envoyee a Windows".to_string(), Err(e) => format!("ERREUR {}", e) }));
 }
 
+/// Dit à la page si la fenêtre est masquée (fermée avec la croix ou réduite). Sans cela, le moteur Edge la croit
+/// toujours affichée : une discussion restée ouverte avalait les nouveaux messages (ni compteur ni notification).
+fn masque(w: &tauri::WebviewWindow, m: bool) {
+    let _ = w.eval(&format!("window.__bdVis && window.__bdVis({})", m));
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -391,6 +397,17 @@ fn init_script() -> String {
       autoUpdate: function (o) {{ inv("bd_auto_update", {{ n: Math.round(Number(o && o.n) || 0), url: s(o && o.url, 2000), sha: s(o && o.sha, 64) }}); }},
       callState: function (on) {{ inv("bd_call_state", {{ on: !!on }}); }}
     }};
+    /* fenêtre fermée avec la croix ou réduite : la page doit se savoir masquée (l'appli le lui dit) */
+    try {{
+      var nat = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+      window.__bdMasque = false;
+      Object.defineProperty(document, "visibilityState", {{ get: function () {{ return window.__bdMasque ? "hidden" : (nat && nat.get ? nat.get.call(document) : "visible"); }}, configurable: true }});
+      Object.defineProperty(document, "hidden", {{ get: function () {{ return document.visibilityState === "hidden"; }}, configurable: true }});
+      window.__bdVis = function (m) {{
+        m = !!m; if (window.__bdMasque === m) return; window.__bdMasque = m;
+        try {{ document.dispatchEvent(new Event("visibilitychange")); }} catch (e) {{}}
+      }};
+    }} catch (e) {{}}
     /* messages non lus : la page les compte dans son titre « (3) … » ; on le reporte sur l'icône de l'appli */
     var lastB = -1;
     setInterval(function () {{
@@ -476,10 +493,19 @@ fn main() {
                     if !wh.state::<St>().quitting.load(Ordering::SeqCst) {
                         api.prevent_close(); // fermer = rester joignable
                         let _ = w2.hide();
+                        masque(&w2, true);
                     }
                 }
                 WindowEvent::Focused(true) => {
                     let _ = w2.request_user_attention(None);
+                    if !w2.is_minimized().unwrap_or(false) {
+                        masque(&w2, false);
+                    }
+                }
+                WindowEvent::Focused(false) => {
+                    if w2.is_minimized().unwrap_or(false) {
+                        masque(&w2, true);
+                    }
                 }
                 _ => {}
             });
