@@ -11,11 +11,12 @@ mod brand;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -125,11 +126,93 @@ fn bd_call_state(st: State<'_, St>, on: bool) {
     st.call_on.store(on, Ordering::SeqCst);
 }
 
+/// Dernier nombre de messages non lus affiché sur l'icône.
+static LAST_BADGE: AtomicI64 = AtomicI64::new(-1);
+
+/// Dessine une pastille rouge avec le nombre de messages non lus (chiffre de 1 à 9, « + » au-delà) dans une image RVBA.
+fn pastille(buf: &mut [u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, n: i64) {
+    let mut px = |x: i32, y: i32, c: [u8; 4]| {
+        if x >= 0 && y >= 0 && x < w && y < h {
+            let i = ((y * w + x) * 4) as usize;
+            if i + 4 <= buf.len() {
+                buf[i..i + 4].copy_from_slice(&c);
+            }
+        }
+    };
+    for y in (cy - r)..=(cy + r) {
+        for x in (cx - r)..=(cx + r) {
+            let (dx, dy) = (x - cx, y - cy);
+            if dx * dx + dy * dy <= r * r {
+                px(x, y, [226, 45, 45, 255]);
+            }
+        }
+    }
+    const G: [[u8; 5]; 11] = [
+        [0b111, 0b101, 0b101, 0b101, 0b111],
+        [0b010, 0b110, 0b010, 0b010, 0b111],
+        [0b111, 0b001, 0b111, 0b100, 0b111],
+        [0b111, 0b001, 0b111, 0b001, 0b111],
+        [0b101, 0b101, 0b111, 0b001, 0b001],
+        [0b111, 0b100, 0b111, 0b001, 0b111],
+        [0b111, 0b100, 0b111, 0b101, 0b111],
+        [0b111, 0b001, 0b010, 0b010, 0b010],
+        [0b111, 0b101, 0b111, 0b101, 0b111],
+        [0b111, 0b101, 0b111, 0b001, 0b111],
+        [0b000, 0b010, 0b111, 0b010, 0b000],
+    ];
+    let g = G[if n > 9 { 10 } else { n.max(0) as usize }];
+    let s = std::cmp::max(1, (r * 2) / 9);
+    let (gx, gy) = (cx - (3 * s) / 2, cy - (5 * s) / 2);
+    for (row, bits) in g.iter().enumerate() {
+        for col in 0..3i32 {
+            if (bits >> (2 - col)) & 1 == 1 {
+                for yy in 0..s {
+                    for xx in 0..s {
+                        px(gx + col * s + xx, gy + (row as i32) * s + yy, [255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Messages non lus : pastille rouge sur l'icône près de l'horloge et sur celle de la barre des tâches, nombre dans le
+/// titre et dans l'info-bulle ; la barre des tâches clignote quand un nouveau message arrive hors premier plan.
 #[tauri::command]
 fn bd_badge(app: AppHandle, n: i64) {
+    let n = n.max(0);
+    let prev = LAST_BADGE.swap(n, Ordering::SeqCst);
+    if prev == n {
+        return;
+    }
+    log(&app, &format!("pastille : {} non lu(s)", n));
+    let label = if n > 0 { format!("{} — {} non lu{}", brand::NAME, n, if n > 1 { "s" } else { "" }) } else { brand::NAME.to_string() };
+    if let Some(t) = app.tray_by_id("tray") {
+        let _ = t.set_tooltip(Some(label.as_str()));
+        if let Some(ic) = app.default_window_icon() {
+            if n > 0 {
+                let (w, h) = (ic.width() as i32, ic.height() as i32);
+                let mut b = ic.rgba().to_vec();
+                let r = std::cmp::max(5, w * 30 / 100);
+                pastille(&mut b, w, h, w - r - 1, h - r - 1, r, n);
+                let _ = t.set_icon(Some(Image::new_owned(b, w as u32, h as u32)));
+            } else {
+                let _ = t.set_icon(Some(ic.clone()));
+            }
+        }
+    }
     if let Some(w) = app.get_webview_window("main") {
-        let t = if n > 0 { format!("({}) {}", n, brand::NAME) } else { brand::NAME.to_string() };
-        let _ = w.set_title(&t);
+        let _ = w.set_title(&if n > 0 { format!("({}) {}", n, brand::NAME) } else { brand::NAME.to_string() });
+        if n > 0 {
+            let mut b = vec![0u8; 32 * 32 * 4];
+            pastille(&mut b, 32, 32, 16, 16, 15, n);
+            let _ = w.set_overlay_icon(Some(Image::new_owned(b, 32, 32)));
+            if n > prev && !w.is_focused().unwrap_or(false) {
+                let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        } else {
+            let _ = w.set_overlay_icon(None);
+        }
     }
 }
 
@@ -301,6 +384,12 @@ fn init_script() -> String {
       autoUpdate: function (o) {{ inv("bd_auto_update", {{ n: Math.round(Number(o && o.n) || 0), url: s(o && o.url, 2000), sha: s(o && o.sha, 64) }}); }},
       callState: function (on) {{ inv("bd_call_state", {{ on: !!on }}); }}
     }};
+    /* messages non lus : la page les compte dans son titre « (3) … » ; on le reporte sur l'icône de l'appli */
+    var lastB = -1;
+    setInterval(function () {{
+      var m = /^\((\d+)\)/.exec(document.title || ""), n = m ? parseInt(m[1], 10) : 0;
+      if (n !== lastB) {{ lastB = n; inv("bd_badge", {{ n: n }}); }}
+    }}, 1500);
     /* liens vers d'autres sites : dans le navigateur de l'ordinateur, pas dans l'appli */
     document.addEventListener("click", function (e) {{
       var a = e.target && e.target.closest && e.target.closest("a[href]"); if (!a) return;
