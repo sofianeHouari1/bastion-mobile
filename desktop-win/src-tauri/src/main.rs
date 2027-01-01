@@ -309,6 +309,8 @@ fn main() {
             if !mark.exists() {
                 let _ = h.autolaunch().enable();
                 let _ = fs::write(&mark, "1");
+            } else if h.autolaunch().is_enabled().unwrap_or(false) {
+                let _ = h.autolaunch().enable(); // réécrit le chemin du programme (il a pu changer de nom lors d'une mise à jour)
             }
 
             if install_pending(&h, hidden) {

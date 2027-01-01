@@ -15,6 +15,7 @@ w("tauri.conf.json", JSON.stringify({
   productName: b.name,
   version: "1.0." + build,
   identifier: b.appId,
+  mainBinaryName: b.bin,          // nom du programme propre à chaque marque : installer l'une ne ferme plus l'autre
   build: { frontendDist: "../dist" },
   app: { windows: [], security: { csp: null } },
   bundle: {
@@ -43,6 +44,9 @@ const old = "$LOCALAPPDATA\\Programs\\" + b.oldDir, unin = old + "\\Uninstall " 
 w("installer-hooks.nsh", [
   "; Écrit par prepare.js. L'ancienne appli (moteur Chrome embarqué) est arrêtée et retirée : la nouvelle la remplace.",
   "!macro NSIS_HOOK_PREINSTALL",
+  "  ; premières versions : le programme s'appelait bastion-bureau.exe pour toutes les marques. On ferme seulement celui de CE dossier.",
+  "  nsExec::Exec `powershell -NoProfile -WindowStyle Hidden -Command \"Get-Process bastion-bureau -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\\*' } | Stop-Process -Force\"`",
+  "  Pop $0",
   '  IfFileExists "' + unin + '" ancienne_trouvee ancienne_fin',
   "  ancienne_trouvee:",
   "    nsExec::Exec 'taskkill /F /T /IM \"" + b.oldName + ".exe\"'",
@@ -57,6 +61,7 @@ w("installer-hooks.nsh", [
   "!macroend",
   "; Après une migration depuis l'ancienne appli (mise à jour automatique, sans fenêtre) : la nouvelle est lancée, sinon plus rien ne tournerait.",
   "!macro NSIS_HOOK_POSTINSTALL",
+  '  Delete "$INSTDIR\\bastion-bureau.exe"',
   '  IfFileExists "$TEMP\\' + m + '-migre.flag" migre_oui migre_fin',
   "  migre_oui:",
   '    Delete "$TEMP\\' + m + '-migre.flag"',
