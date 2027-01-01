@@ -203,6 +203,13 @@ fn bd_badge(app: AppHandle, n: i64) {
     }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_title(&if n > 0 { format!("({}) {}", n, brand::NAME) } else { brand::NAME.to_string() });
+        if n > prev && n > 0 && !w.is_visible().unwrap_or(true) {
+            // fenêtre fermée avec la croix : on la remet, réduite, dans la barre des tâches (sans la mettre devant ni
+            // prendre le clavier) pour que la pastille soit visible sur l'icône de l'appli
+            let _ = w.minimize();
+            let _ = w.show();
+            log(&app, "pastille : fenetre remise reduite dans la barre des taches");
+        }
         if n > 0 {
             let mut b = vec![0u8; 32 * 32 * 4];
             pastille(&mut b, 32, 32, 16, 16, 15, n);
