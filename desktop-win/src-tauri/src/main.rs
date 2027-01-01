@@ -270,8 +270,22 @@ fn init_script() -> String {
         r#"(function () {{
   try {{
     if (window.top !== window) return;                      /* jamais dans un cadre (visio, pièces jointes) */
-    if (location.hostname !== {host}) return;               /* uniquement l'espace de la structure */
     var BASE = {base}, BUILD = {build};
+    /* page de déconnexion du service de connexion (elle peut afficher « La déconnexion a échoué ») : l'appli n'a pas de
+       barre d'adresse, on ajoute donc un bouton pour revenir à l'espace de la structure */
+    if (location.hostname !== {host}) {{
+      var h = location.hostname;
+      if ((h === BASE || h.slice(-(BASE.length + 1)) === "." + BASE) && /\/logout/.test(location.pathname)) {{
+        var add = function () {{
+          if (document.getElementById("bd-retour")) return;
+          var a = document.createElement("a"); a.id = "bd-retour"; a.href = {url}; a.textContent = "Revenir à la connexion";
+          a.style.cssText = "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);padding:12px 22px;border-radius:10px;background:#1B2430;color:#fff;font:600 15px system-ui,sans-serif;text-decoration:none;z-index:99999;box-shadow:0 4px 16px rgba(0,0,0,.25)";
+          (document.body || document.documentElement).appendChild(a);
+        }};
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", add); else add();
+      }}
+      return;
+    }}
     var inv = function (c, a) {{ try {{ return window.__TAURI_INTERNALS__.invoke(c, a || {{}}).catch(function () {{}}); }} catch (e) {{ return Promise.resolve(); }} }};
     var s = function (v, n) {{ return String(v == null ? "" : v).slice(0, n); }};
     try {{
@@ -300,7 +314,8 @@ fn init_script() -> String {
 }})();"#,
         host = serde_json::to_string(brand::HOST).unwrap_or_default(),
         base = serde_json::to_string(brand::BASE).unwrap_or_default(),
-        build = brand::BUILD
+        build = brand::BUILD,
+        url = serde_json::to_string(brand::URL).unwrap_or_default()
     )
 }
 
