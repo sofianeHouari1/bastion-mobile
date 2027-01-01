@@ -48,6 +48,26 @@ fn data_dir(app: &AppHandle) -> PathBuf {
     d
 }
 
+/// Journal de l'appli (fichier texte dans son dossier de données) : ce que la page a demandé et ce que Windows a répondu.
+/// Sert au diagnostic ; il ne contient ni message ni nom de correspondant.
+fn log(app: &AppHandle, line: &str) {
+    use std::io::Write;
+    let p = data_dir(app).join("journal.txt");
+    if fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
+        let _ = fs::remove_file(&p);
+    }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{} {}", t, line);
+    }
+}
+
+/// Affiche une notification Windows et note le résultat dans le journal.
+fn toast(app: &AppHandle, what: &str, title: &str, body: &str) {
+    let r = app.notification().builder().title(title).body(body).show();
+    log(app, &format!("notification {} : {}", what, match &r { Ok(_) => "envoyee a Windows".to_string(), Err(e) => format!("ERREUR {}", e) }));
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -65,12 +85,15 @@ fn hidden_now(app: &AppHandle) -> bool {
 #[tauri::command]
 fn bd_notify(app: AppHandle, title: String, body: String) {
     if let Some(w) = app.get_webview_window("main") {
-        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+        let (v, f) = (w.is_visible().unwrap_or(false), w.is_focused().unwrap_or(false));
+        if v && f {
+            log(&app, "message : fenetre ouverte au premier plan, pas de notification");
             return;
         }
+        log(&app, &format!("message : fenetre visible={} premier plan={}", v, f));
     }
     let t = if title.trim().is_empty() { brand::NAME.to_string() } else { title };
-    let _ = app.notification().builder().title(t).body(body).show();
+    toast(&app, "de message", &t, &body);
 }
 
 #[tauri::command]
@@ -86,7 +109,7 @@ fn bd_incoming_call(app: AppHandle, st: State<'_, St>, name: String) {
             let _ = w2.set_always_on_top(false);
         });
     }
-    let _ = app.notification().builder().title("Appel entrant").body(name).show();
+    toast(&app, "d'appel", "Appel entrant", &name);
 }
 
 #[tauri::command]
@@ -313,6 +336,7 @@ fn main() {
                 let _ = h.autolaunch().enable(); // réécrit le chemin du programme (il a pu changer de nom lors d'une mise à jour)
             }
 
+            log(&h, &format!("demarrage version {} discret={}", brand::BUILD, hidden));
             if install_pending(&h, hidden) {
                 return Ok(());
             }
@@ -354,8 +378,10 @@ fn main() {
             let auto = CheckMenuItemBuilder::with_id("auto", "Lancer au démarrage de Windows")
                 .checked(h.autolaunch().is_enabled().unwrap_or(false))
                 .build(app)?;
+            let test = MenuItemBuilder::with_id("test", "Tester une notification").build(app)?;
+            let jour = MenuItemBuilder::with_id("journal", "Ouvrir le journal de l'appli").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quitter (plus d'appels ni de notifications)").build(app)?;
-            let menu = MenuBuilder::new(app).item(&open).item(&auto).separator().item(&quit).build()?;
+            let menu = MenuBuilder::new(app).item(&open).item(&auto).separator().item(&test).item(&jour).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::with_id("tray").tooltip(brand::NAME).menu(&menu).show_menu_on_left_click(false);
             if let Some(ic) = app.default_window_icon() {
                 tray = tray.icon(ic.clone());
@@ -369,6 +395,11 @@ fn main() {
                     } else {
                         let _ = m.enable();
                     }
+                }
+                "test" => toast(app, "de test", brand::NAME, "Notification de test : si vous la voyez, les notifications de l'appli fonctionnent."),
+                "journal" => {
+                    log(app, "journal ouvert");
+                    let _ = app.opener().open_path(data_dir(app).join("journal.txt").to_string_lossy().to_string(), None::<&str>);
                 }
                 "quit" => {
                     let st = app.state::<St>();
