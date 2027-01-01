@@ -49,7 +49,9 @@ jobs:
             gh release create "$M-win-$N" "$M-setup.exe" --target "${{ github.sha }}" \
               --title "$M Windows $N" --notes "Appli Windows $M (moteur Edge de Windows), compilation $N" --latest=false
           else
-            echo "$M : non publiee (absente de publier.txt)"
+            # fichier d'essai : une page de téléchargement GitHub, que le serveur de la marque ignore (étiquette « essai-… »)
+            gh release create "essai-$M-$N" "$M-setup.exe" --target "${{ github.sha }}" --prerelease \
+              --title "Essai $M Windows $N (moteur Edge)" --notes "Fichier d'essai, non diffuse aux utilisateurs." --latest=false
           fi
       - uses: actions/upload-artifact@v4
         with:
