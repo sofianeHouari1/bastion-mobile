@@ -8,6 +8,7 @@ fn main() {
         "bd_badge",
         "bd_open_external",
         "bd_auto_update",
+        "bd_reloaded",
     ])))
     .expect("preparation tauri");
 }

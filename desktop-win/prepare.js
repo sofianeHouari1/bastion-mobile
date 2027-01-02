@@ -25,7 +25,7 @@ w("tauri.conf.json", JSON.stringify({
   }
 }, null, 1));
 
-const CMDS = ["bd_notify", "bd_incoming_call", "bd_call_ended", "bd_call_state", "bd_badge", "bd_open_external", "bd_auto_update"];
+const CMDS = ["bd_notify", "bd_incoming_call", "bd_call_ended", "bd_call_state", "bd_badge", "bd_open_external", "bd_auto_update", "bd_reloaded"];
 fs.mkdirSync(path.join(T, "capabilities"), { recursive: true });
 w("capabilities/principal.json", JSON.stringify({
   identifier: "principal",

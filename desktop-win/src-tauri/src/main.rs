@@ -30,6 +30,8 @@ struct St {
     call_on: AtomicBool,
     busy: AtomicBool,
     ready: Mutex<Option<(u64, PathBuf)>>,
+    /// « Recharger » vient d'être demandé : jusqu'à cette heure (secondes), une mise à jour prête est installée tout de suite.
+    now_until: AtomicI64,
 }
 
 /// Adresse de la structure : son espace, sa connexion (auth.) et sa visio (meet.).
@@ -241,6 +243,37 @@ fn bd_auto_update(app: AppHandle, n: u64, url: String, sha: String) {
     std::thread::spawn(move || fetch_update(&app, n, &url, &sha));
 }
 
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// La page vient d'être rechargée par l'utilisateur (F5, « Actualiser », ou « Rechercher une mise à jour ») : pendant
+/// trois minutes, une nouvelle version est installée dès qu'elle est prête, et l'appli redémarre dessus.
+#[tauri::command]
+fn bd_reloaded(app: AppHandle) {
+    app.state::<St>().now_until.store(now_s() + 180, Ordering::SeqCst);
+    log(&app, "page rechargee : mise a jour immediate si une version est disponible");
+    std::thread::spawn(move || update_now(&app));
+}
+
+/// Installe tout de suite la mise à jour téléchargée si « Recharger » vient d'être demandé (jamais pendant un appel).
+fn update_now(app: &AppHandle) {
+    let st = app.state::<St>();
+    if now_s() > st.now_until.load(Ordering::SeqCst) || st.call_on.load(Ordering::SeqCst) {
+        return;
+    }
+    let n = match st.ready.lock() {
+        Ok(g) => g.as_ref().map(|x| x.0),
+        Err(_) => None,
+    };
+    if let Some(n) = n {
+        st.now_until.store(0, Ordering::SeqCst);
+        log(app, &format!("mise a jour immediate vers la version {}", n));
+        toast(app, "de mise a jour", brand::NAME, &format!("Mise à jour vers la version {} : l'appli redémarre dans quelques secondes.", n));
+        run_installer(app, true, false);
+    }
+}
+
 // ---------- Mise à jour automatique ----------
 // La page signale une nouvelle version (même serveur) : l'appli la télécharge en arrière-plan, vérifie son empreinte,
 // puis l'installe sans fenêtre quand elle est en veille dans la zone de notification (jamais pendant un appel), ou au
@@ -289,8 +322,10 @@ fn fetch_update(app: &AppHandle, n: u64, url: &str, sha: &str) {
         if let Ok(mut g) = st.ready.lock() {
             *g = Some((n, f));
         }
+        log(app, &format!("version {} telechargee", n));
     }
     st.busy.store(false, Ordering::SeqCst);
+    update_now(app);
 }
 
 /// Lance l'installateur téléchargé, sans fenêtre, après une courte attente (le temps que l'appli se ferme).
@@ -408,6 +443,8 @@ fn init_script() -> String {
         try {{ document.dispatchEvent(new Event("visibilitychange")); }} catch (e) {{}}
       }};
     }} catch (e) {{}}
+    /* page rechargée par l'utilisateur (F5, clic droit « Actualiser ») : l'appli installe tout de suite une nouvelle version */
+    try {{ var nv = performance.getEntriesByType("navigation")[0]; if (nv && nv.type === "reload") inv("bd_reloaded"); }} catch (e) {{}}
     /* messages non lus : la page les compte dans son titre « (3) … » ; on le reporte sur l'icône de l'appli */
     var lastB = -1;
     setInterval(function () {{
@@ -438,8 +475,9 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(St { quitting: AtomicBool::new(false), call_on: AtomicBool::new(false), busy: AtomicBool::new(false), ready: Mutex::new(None) })
+        .manage(St { quitting: AtomicBool::new(false), call_on: AtomicBool::new(false), busy: AtomicBool::new(false), ready: Mutex::new(None), now_until: AtomicI64::new(0) })
         .invoke_handler(tauri::generate_handler![
+            bd_reloaded,
             bd_notify,
             bd_incoming_call,
             bd_call_ended,
@@ -516,10 +554,11 @@ fn main() {
                 .checked(h.autolaunch().is_enabled().unwrap_or(false))
                 .build(app)?;
             let home = MenuItemBuilder::with_id("home", "Revenir à l'accueil").build(app)?;
+            let maj = MenuItemBuilder::with_id("maj", "Rechercher une mise à jour").build(app)?;
             let test = MenuItemBuilder::with_id("test", "Tester une notification").build(app)?;
             let jour = MenuItemBuilder::with_id("journal", "Ouvrir le journal de l'appli").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quitter (plus d'appels ni de notifications)").build(app)?;
-            let menu = MenuBuilder::new(app).item(&open).item(&home).item(&auto).separator().item(&test).item(&jour).separator().item(&quit).build()?;
+            let menu = MenuBuilder::new(app).item(&open).item(&home).item(&maj).item(&auto).separator().item(&test).item(&jour).separator().item(&quit).build()?;
             let mut tray = TrayIconBuilder::with_id("tray").tooltip(brand::NAME).menu(&menu).show_menu_on_left_click(false);
             if let Some(ic) = app.default_window_icon() {
                 tray = tray.icon(ic.clone());
@@ -541,6 +580,14 @@ fn main() {
                         let _ = w.eval(&format!("window.location.replace({})", serde_json::to_string(brand::URL).unwrap_or_default()));
                     }
                     show(app);
+                }
+                "maj" => {
+                    // même effet que recharger la page : elle redemande la dernière version, qui s'installe aussitôt
+                    log(app, "recherche de mise a jour");
+                    app.state::<St>().now_until.store(now_s() + 180, Ordering::SeqCst);
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.eval("window.location.reload()");
+                    }
                 }
                 "test" => toast(app, "de test", brand::NAME, "Notification de test : si vous la voyez, les notifications de l'appli fonctionnent."),
                 "journal" => {
