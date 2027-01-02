@@ -18,6 +18,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::webview::DownloadEvent;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
@@ -515,6 +516,31 @@ fn main() {
                 .min_inner_size(380.0, 520.0)
                 .visible(!hidden)
                 .initialization_script(&init_script())
+                // téléchargements (pièces jointes, fichiers) : enregistrés dans « Téléchargements », puis dossier ouvert sur le fichier
+                .on_download({
+                    let dh = h.clone();
+                    move |_w, ev| {
+                        match ev {
+                            DownloadEvent::Requested { destination, .. } => {
+                                log(&dh, &format!("telechargement : debut vers {}", destination.display()));
+                            }
+                            DownloadEvent::Finished { path, success, .. } => {
+                                log(&dh, &format!("telechargement : fin reussi={} {:?}", success, path));
+                                let nom = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                if success {
+                                    toast(&dh, "de telechargement", "Téléchargement terminé", &nom);
+                                    if let Some(p) = path {
+                                        let _ = dh.opener().reveal_item_in_dir(p);
+                                    }
+                                } else {
+                                    toast(&dh, "de telechargement", "Téléchargement interrompu", &nom);
+                                }
+                            }
+                            _ => {}
+                        }
+                        true
+                    }
+                })
                 .on_navigation(move |url| {
                     let u = url.as_str();
                     if !(u.starts_with("http://") || u.starts_with("https://")) || ours(u) {
